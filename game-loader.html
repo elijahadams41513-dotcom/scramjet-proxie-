@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Loading...</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body, html {
+      width: 100%; height: 100%;
+      background: #000;
+      font-family: 'Inter', system-ui, sans-serif;
+      overflow: hidden;
+      color: #fff;
+    }
+
+    /* ── Boot screen ── */
+    #boot {
+      position: fixed; inset: 0;
+      background: #000;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 20px;
+      z-index: 9999;
+      transition: opacity 0.8s ease;
+    }
+    #boot.fade { opacity: 0; pointer-events: none; }
+
+    .boot-spinner {
+      width: 36px; height: 36px;
+      border: 2px solid rgba(255,255,255,0.12);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    #boot-title {
+      font-size: 16px; font-weight: 500;
+      letter-spacing: 0.5px;
+    }
+    #boot-status {
+      font-size: 12px; color: #666;
+      letter-spacing: 0.3px;
+    }
+    #boot-error {
+      display: none;
+      max-width: 380px;
+      text-align: center;
+      padding: 0 24px;
+    }
+    #boot-error h2 { font-size: 18px; margin-bottom: 10px; color: #ff4d4d; }
+    #boot-error p  { font-size: 13px; color: #888; line-height: 1.6; margin-bottom: 20px; }
+    #boot-error button {
+      padding: 10px 24px; background: #fff; color: #000;
+      border: none; border-radius: 8px; font-size: 13px;
+      font-weight: 600; cursor: pointer;
+    }
+    #boot-error button:hover { background: #ddd; }
+
+    /* ── Game iframe ── */
+    #game-frame {
+      position: fixed; inset: 0;
+      width: 100%; height: 100%;
+      border: none;
+    }
+
+    /* ── Session-expired overlay ── */
+    #logout-overlay {
+      position: fixed; inset: 0;
+      background: rgba(8,8,12,0.96);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      z-index: 10000;
+      display: none;
+      flex-direction: column;
+      align-items: center; justify-content: center;
+      text-align: center; padding: 20px;
+      gap: 16px;
+    }
+    #logout-overlay h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.5px; }
+    #logout-overlay p  { font-size: 15px; color: #aaa; max-width: 440px; line-height: 1.65; }
+    #logout-overlay button {
+      margin-top: 6px; padding: 14px 36px;
+      background: #fff; color: #000; border: none;
+      border-radius: 12px; font-size: 14px; font-weight: 700;
+      cursor: pointer; transition: 0.2s;
+    }
+    #logout-overlay button:hover { background: #ddd; transform: scale(1.04); }
+  </style>
+
+  <!--
+    IMPORTANT: scramjet.all.js must load BEFORE the inline script runs.
+    Using defer would make it fire after DOMContentLoaded which is fine,
+    but we need $scramjetLoadController available before bootProxy() is called.
+    We load it normally (blocking) so it's ready synchronously.
+  -->
+  <script src="https://cdn.jsdelivr.net/gh/Destroyed12121/Staticsj@main/JS/scramjet.all.js"></script>
+</head>
+<body>
+
+  <!-- Boot / loading screen -->
+  <div id="boot">
+    <div class="boot-spinner"></div>
+    <div id="boot-title">Loading...</div>
+    <div id="boot-status">Starting proxy...</div>
+    <div id="boot-error">
+      <h2>Proxy Failed</h2>
+      <p id="boot-error-msg">Could not initialize the proxy. Make sure sw.js and bareworker.js are in the same folder as this file.</p>
+      <button onclick="location.reload()">Retry</button>
+    </div>
+  </div>
+
+  <!-- Session expired (detected by iframe URL polling) -->
+  <div id="logout-overlay">
+    <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#ff4d4d" stroke-width="2">
+      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+      <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+    </svg>
+    <h1>Session Expired</h1>
+    <p>You've been logged out of the cloud provider.<br>
+       Close this window, go back to the <strong>Tutorial tab</strong>, and log in again to continue.</p>
+    <button onclick="window.close()">Close Window</button>
+  </div>
+
+  <!-- The actual game lives here — src stays about:blank until proxy is ready -->
+  <iframe id="game-frame"
+          allow="autoplay; fullscreen; pointer-lock; keyboard-map; clipboard-read; clipboard-write; gamepad"
+          allowfullscreen webkitallowfullscreen mozallowfullscreen
+          src="about:blank">
+  </iframe>
+
+  <!-- BareMux as ES module — sets window.BareMux when loaded -->
+  <script type="module">
+    import * as BareMux from "https://cdn.jsdelivr.net/npm/@mercuryworkshop/bare-mux/dist/index.mjs";
+    window.BareMux = BareMux;
+    window.dispatchEvent(new Event('bareMuxReady'));
+  </script>
+
+  <script>
+    // ── Helpers ────────────────────────────────────────────
+    const bootEl   = document.getElementById('boot');
+    const titleEl  = document.getElementById('boot-title');
+    const statusEl = document.getElementById('boot-status');
+    const errEl    = document.getElementById('boot-error');
+    const errMsgEl = document.getElementById('boot-error-msg');
+    const frame    = document.getElementById('game-frame');
+
+    function setStatus(msg)  { statusEl.textContent = msg; }
+    function setTitle(msg)   { titleEl.textContent  = msg; }
+
+    function showError(msg) {
+      document.querySelector('.boot-spinner').style.display = 'none';
+      titleEl.style.display  = 'none';
+      statusEl.style.display = 'none';
+      errMsgEl.textContent   = msg;
+      errEl.style.display    = 'block';
+    }
+
+    function launchGame(url) {
+      frame.src = url;
+      // Fade out the boot screen once the iframe starts loading
+      setTimeout(() => {
+        bootEl.classList.add('fade');
+        setTimeout(() => bootEl.style.display = 'none', 900);
+      }, 800);
+    }
+
+    // ── Read game info written by Eli-OS ───────────────────
+    let gameTitle = 'Game';
+    let gameUrl   = 'https://www.raccoongame.com/wap/dist/#/platform/cloudgame/gameindex';
+
+    try {
+      const payload = JSON.parse(localStorage.getItem('_eliGameLaunch') || '{}');
+      if (payload.title) gameTitle = payload.title;
+      if (payload.url)   gameUrl   = payload.url;
+    } catch(e) {
+      console.warn('Could not read game launch payload:', e);
+    }
+
+    setTitle('Loading ' + gameTitle);
+    document.title = gameTitle + ' — Eli-OS';
+
+    // ── Proxy config from localStorage (set by Eli-OS / script.js) ──
+    const DEFAULT_WISP   = 'wss://glseries.net/wisp/';
+    const wispUrl        = localStorage.getItem('proxServer') || DEFAULT_WISP;
+    const customWisps    = JSON.parse(localStorage.getItem('customWisps') || '[]');
+    const allServers     = [{ name: 'GLSeries', url: 'wss://glseries.net/wisp/' }, ...customWisps];
+    const autoswitch     = localStorage.getItem('wispAutoswitch') !== 'false';
+
+    // Base path = directory this file lives in (same as sw.js / bareworker.js)
+    const basePath = location.pathname.replace(/[^/]*$/, '');
+
+    // ── Wait for BareMux module ────────────────────────────
+    function waitForBareMux() {
+      return new Promise(resolve => {
+        if (window.BareMux) { resolve(); return; }
+        window.addEventListener('bareMuxReady', resolve, { once: true });
+        // Safety timeout — if the module event never fires, check every 100ms
+        const poll = setInterval(() => {
+          if (window.BareMux) { clearInterval(poll); resolve(); }
+        }, 100);
+      });
+    }
+
+    // ── Main proxy boot sequence ───────────────────────────
+    async function bootProxy() {
+      try {
+
+        // ── Step 1: Register Service Worker ─────────────────
+        // The SW MUST be registered on a real HTTP URL (this file) so it can
+        // intercept requests. It will NEVER work from about:blank (document.write).
+        setStatus('Registering service worker…');
+
+        if (!('serviceWorker' in navigator)) {
+          throw new Error('Service workers are not supported in this browser.');
+        }
+
+        const reg = await navigator.serviceWorker.register(basePath + 'sw.js', { scope: basePath });
+
+        // If a new SW is waiting/installing, wait for it to activate
+        if (reg.installing || reg.waiting) {
+          await new Promise(resolve => {
+            const sw = reg.installing || reg.waiting;
+            sw.addEventListener('statechange', function handler(e) {
+              if (e.target.state === 'activated') {
+                sw.removeEventListener('statechange', handler);
+                resolve();
+              }
+            });
+            // Also resolve if it activates via the ready promise
+            navigator.serviceWorker.ready.then(resolve);
+          });
+        } else {
+          await navigator.serviceWorker.ready;
+        }
+
+        setStatus('Sending config to service worker…');
+
+        // Send wisp config to the SW — retry a few times to be sure
+        const swConfig = {
+          type:       'config',
+          wispurl:    wispUrl,
+          servers:    allServers,
+          autoswitch: autoswitch
+        };
+
+        const sendConfig = () => {
+          const sw = reg.active || navigator.serviceWorker.controller;
+          if (sw) sw.postMessage(swConfig);
+        };
+        sendConfig();
+        setTimeout(sendConfig, 300);
+        setTimeout(sendConfig, 1000);
+
+        setStatus('Service worker ready ✓');
+
+        // ── Step 2: Wait for BareMux ES module ──────────────
+        setStatus('Loading transport module…');
+        await waitForBareMux();
+
+        // ── Step 3: Init Scramjet controller ────────────────
+        setStatus('Initializing proxy engine…');
+
+        // $scramjetLoadController is injected by scramjet.all.js (loaded in <head>)
+        const { ScramjetController } = $scramjetLoadController();
+
+        const scramjet = new ScramjetController({
+          prefix: basePath + 'scramjet/',
+          files: {
+            wasm: 'https://cdn.jsdelivr.net/gh/Destroyed12121/Staticsj@main/JS/scramjet.wasm.wasm',
+            all:  'https://cdn.jsdelivr.net/gh/Destroyed12121/Staticsj@main/JS/scramjet.all.js',
+            sync: 'https://cdn.jsdelivr.net/gh/Destroyed12121/Staticsj@main/JS/scramjet.sync.js'
+          }
+        });
+
+        await scramjet.init();
+        setStatus('Scramjet ready ✓');
+
+        // ── Step 4: Set up BareMux / epoxy transport ─────────
+        setStatus('Connecting to proxy server…');
+
+        const conn = new window.BareMux.BareMuxConnection(basePath + 'bareworker.js');
+        await conn.setTransport(
+          'https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@2.1.28/dist/index.mjs',
+          [{ wisp: wispUrl }]
+        );
+
+        setStatus('Proxy connected ✓');
+
+        // ── Step 5: Listen for SW-reported server switches ──
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          if (event.data?.type === 'wispChanged') {
+            console.log('[game-loader] SW auto-switched to:', event.data.url);
+            // Re-init transport with new server
+            conn.setTransport(
+              'https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@2.1.28/dist/index.mjs',
+              [{ wisp: event.data.url }]
+            ).catch(console.warn);
+          }
+        });
+
+        // ── Step 6: Everything ready — load the game! ────────
+        setStatus('Launching ' + gameTitle + '…');
+        setTimeout(() => launchGame(gameUrl), 200);
+
+      } catch (err) {
+        console.error('[game-loader] Boot error:', err);
+        showError(
+          err.message ||
+          'Unknown error. Make sure sw.js and bareworker.js are deployed in the same folder as index.html and game-loader.html.'
+        );
+      }
+    }
+
+    // ── Session-expired detector ───────────────────────────
+    setInterval(() => {
+      try {
+        const href = frame.contentWindow.location.href;
+        if (href.includes('/login?redirect_uri=')) {
+          document.getElementById('logout-overlay').style.display = 'flex';
+          if (document.exitPointerLock) document.exitPointerLock();
+        }
+      } catch(e) { /* cross-origin — expected once game loads */ }
+    }, 1500);
+
+    window.addEventListener('load', () => { window.focus(); frame.focus(); });
+    document.addEventListener('click', () => { window.focus(); frame.focus(); });
+
+    // ── Kick off ───────────────────────────────────────────
+    bootProxy();
+  </script>
+</body>
+</html>
